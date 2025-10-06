@@ -1,0 +1,184 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://data-pipeline.example.com/schemas/data-ingestion-v1.json",
+  "title": "DataIngestionEvent",
+  "version": "1.0.0",
+  "description": "Schema for data ingestion events in the serverless pipeline. This schema enforces contract-driven development and ensures data quality.",
+  "type": "object",
+  "required": [
+    "version",
+    "id",
+    "timestamp",
+    "source",
+    "eventType",
+    "data"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "1.0",
+      "description": "Schema version for backward compatibility. Increment minor version for compatible changes, major version for breaking changes."
+    },
+    "id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Unique event identifier (UUID v7 with timestamp for sortability). Used as idempotency key."
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO 8601 timestamp (UTC) when event was generated. Example: 2025-10-05T14:32:15.123Z"
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "api-gateway",
+        "iot-core",
+        "s3-upload",
+        "batch-import",
+        "partner-webhook"
+      ],
+      "description": "Event source system. Add new sources via schema registry update."
+    },
+    "eventType": {
+      "type": "string",
+      "enum": [
+        "data.created",
+        "data.updated",
+        "data.deleted",
+        "data.imported"
+      ],
+      "description": "Event type following CloudEvents spec (prefix.action). Use past tense for actions."
+    },
+    "correlationId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Correlation ID for distributed tracing. Links related events across services."
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Optional metadata about event context. Can be extended without breaking schema.",
+      "properties": {
+        "sourceIp": {
+          "type": "string",
+          "format": "ipv4",
+          "description": "Source IP address of the request"
+        },
+        "userId": {
+          "type": "string",
+          "description": "User ID who triggered the event"
+        },
+        "apiVersion": {
+          "type": "string",
+          "description": "API version that generated the event"
+        },
+        "region": {
+          "type": "string",
+          "description": "AWS region where event originated"
+        },
+        "priority": {
+          "type": "string",
+          "enum": [
+            "low",
+            "normal",
+            "high",
+            "critical"
+          ],
+          "description": "Event priority for routing and processing"
+        },
+        "tags": {
+          "type": "object",
+          "description": "Custom tags for categorization and filtering",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "entityId",
+        "entityType"
+      ],
+      "description": "Application-specific event data. Must include entity identification.",
+      "properties": {
+        "entityId": {
+          "type": "string",
+          "description": "Unique identifier for the entity (order ID, customer ID, etc.)"
+        },
+        "entityType": {
+          "type": "string",
+          "description": "Type of entity (order, customer, product, transaction, etc.)"
+        },
+        "payload": {
+          "type": "object",
+          "description": "Entity-specific payload. Max size: 256 KB. Schema varies by entityType.",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "version": "1.0",
+      "id": "018c3f5e-7b2a-7890-a1b2-3c4d5e6f7890",
+      "timestamp": "2025-10-05T14:32:15.123Z",
+      "source": "api-gateway",
+      "eventType": "data.created",
+      "correlationId": "018c3f5e-7b2a-7890-a1b2-3c4d5e6f7891",
+      "metadata": {
+        "sourceIp": "203.0.113.42",
+        "userId": "user-12345",
+        "apiVersion": "v2",
+        "region": "us-east-1",
+        "priority": "high",
+        "tags": {
+          "environment": "production",
+          "team": "sales"
+        }
+      },
+      "data": {
+        "entityId": "order-98765",
+        "entityType": "order",
+        "payload": {
+          "customerId": "cust-54321",
+          "amount": 149.99,
+          "currency": "USD",
+          "status": "pending",
+          "items": [
+            {
+              "sku": "PROD-001",
+              "quantity": 2,
+              "price": 74.995
+            }
+          ]
+        }
+      }
+    },
+    {
+      "version": "1.0",
+      "id": "018c3f5e-8c3d-7abc-b2c3-4d5e6f7g8901",
+      "timestamp": "2025-10-05T14:35:20.456Z",
+      "source": "iot-core",
+      "eventType": "data.updated",
+      "correlationId": "018c3f5e-8c3d-7abc-b2c3-4d5e6f7g8902",
+      "metadata": {
+        "deviceId": "sensor-789",
+        "region": "us-east-1"
+      },
+      "data": {
+        "entityId": "device-789",
+        "entityType": "sensor-reading",
+        "payload": {
+          "temperature": 22.5,
+          "humidity": 45.2,
+          "unit": "celsius"
+        }
+      }
+    }
+  ]
+}

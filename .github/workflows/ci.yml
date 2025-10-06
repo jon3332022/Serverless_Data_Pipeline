@@ -1,0 +1,249 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  AWS_REGION: us-east-1
+  PYTHON_VERSION: '3.11'
+  NODE_VERSION: '18'
+
+jobs:
+  # Lint and validate code
+  lint:
+    name: Lint Code
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Python dependencies
+        run: |
+          pip install flake8 black pylint mypy
+          pip install -r src/handlers/ingest/requirements.txt
+
+      - name: Run flake8
+        run: flake8 src/ --max-line-length=120 --exclude=__pycache__
+
+      - name: Run black (check only)
+        run: black --check src/
+
+      - name: Run pylint
+        run: pylint src/handlers/ingest/*.py --disable=C0111,R0903
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install CDK dependencies
+        working-directory: infrastructure/cdk
+        run: npm ci
+
+      - name: Run CDK lint
+        working-directory: infrastructure/cdk
+        run: npm run build
+
+  # Unit tests
+  unit-tests:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          pip install pytest pytest-cov pytest-mock moto
+          pip install -r src/handlers/ingest/requirements.txt
+
+      - name: Run unit tests
+        run: |
+          pytest tests/unit/ \
+            --cov=src/ \
+            --cov-report=xml \
+            --cov-report=term-missing \
+            --cov-fail-under=80
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v3
+        with:
+          file: ./coverage.xml
+          flags: unittests
+          name: codecov-umbrella
+
+  # Security scanning
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+
+      - name: Upload Trivy results to GitHub Security
+        uses: github/codeql-action/upload-sarif@v2
+        with:
+          sarif_file: 'trivy-results.sarif'
+
+      - name: Run Bandit security linter
+        run: |
+          pip install bandit
+          bandit -r src/ -f json -o bandit-report.json
+
+  # Deploy to Dev
+  deploy-dev:
+    name: Deploy to Dev
+    runs-on: ubuntu-latest
+    needs: [lint, unit-tests]
+    if: github.ref == 'refs/heads/develop'
+    environment:
+      name: development
+      url: https://dev.data-pipeline.example.com
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID_DEV }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY_DEV }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install CDK dependencies
+        working-directory: infrastructure/cdk
+        run: npm ci
+
+      - name: CDK Bootstrap (if needed)
+        working-directory: infrastructure/cdk
+        run: npx cdk bootstrap aws://${{ secrets.AWS_ACCOUNT_ID_DEV }}/${{ env.AWS_REGION }}
+
+      - name: CDK Deploy
+        working-directory: infrastructure/cdk
+        run: |
+          npx cdk deploy --all \
+            --require-approval never \
+            --context env=dev
+
+      - name: Run smoke tests
+        run: |
+          pip install boto3 requests
+          python scripts/inject-events.py --rate 10 --duration 10 --event-bus data-pipeline-event-bus
+
+  # Deploy to Production (with manual approval)
+  deploy-prod:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    needs: [lint, unit-tests, security]
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: production
+      url: https://data-pipeline.example.com
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID_PROD }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY_PROD }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install CDK dependencies
+        working-directory: infrastructure/cdk
+        run: npm ci
+
+      - name: CDK Diff (show changes)
+        working-directory: infrastructure/cdk
+        run: |
+          npx cdk diff --context env=prod || true
+
+      - name: CDK Deploy (Canary)
+        working-directory: infrastructure/cdk
+        run: |
+          npx cdk deploy --all \
+            --require-approval never \
+            --context env=prod \
+            --context canary=true
+
+      - name: Monitor canary deployment
+        run: |
+          echo "Monitoring canary deployment for 10 minutes..."
+          sleep 600
+
+      - name: Check canary metrics
+        run: |
+          # Query CloudWatch for error rate
+          ERROR_RATE=$(aws cloudwatch get-metric-statistics \
+            --namespace DataPipeline \
+            --metric-name ErrorRate \
+            --start-time $(date -u -d '10 minutes ago' +%Y-%m-%dT%H:%M:%S) \
+            --end-time $(date -u +%Y-%m-%dT%H:%M:%S) \
+            --period 600 \
+            --statistics Average \
+            --query 'Datapoints[0].Average' \
+            --output text)
+          
+          echo "Error rate: $ERROR_RATE%"
+          
+          # Rollback if error rate > 0.5%
+          if (( $(echo "$ERROR_RATE > 0.5" | bc -l) )); then
+            echo "Error rate too high, rolling back..."
+            exit 1
+          fi
+
+      - name: Promote canary to full deployment
+        if: success()
+        working-directory: infrastructure/cdk
+        run: |
+          npx cdk deploy --all \
+            --require-approval never \
+            --context env=prod \
+            --context canary=false
+
+      - name: Rollback on failure
+        if: failure()
+        working-directory: infrastructure/cdk
+        run: |
+          echo "Deployment failed, initiating rollback..."
+          ./scripts/rollback.sh --environment prod
+
+      - name: Notify team
+        if: always()
+        uses: 8398a7/action-slack@v3
+        with:
+          status: ${{ job.status }}
+          text: 'Production deployment ${{ job.status }}'
+          webhook_url: ${{ secrets.SLACK_WEBHOOK }}
